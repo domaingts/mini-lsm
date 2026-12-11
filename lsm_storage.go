@@ -116,6 +116,12 @@ func (s *LsmStorageInner) tryFreeze(estimatedSize int64) error {
 	return nil
 }
 
+func (s *LsmStorageInner) ForceFreezeMemtable() error {
+	s.stateLock.Lock()
+	defer s.stateLock.Unlock()
+	return s.forceFreezeMemtableLocked()
+}
+
 func (s *LsmStorageInner) forceFreezeMemtableLocked() error {
 	newID := s.nextSstID()
 	newMem := NewMemTable(newID)
