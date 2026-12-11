@@ -31,3 +31,46 @@ func (m *MemTable) Put(key, value []byte) {
 func (m *MemTable) ApproximateSize() int64 {
 	return m.approximateSize.Load()
 }
+
+type MemTableIterator struct {
+	list   *SkipList
+	upper  Bound
+	cur    *skipNode
+	curKey []byte
+	curVal []byte
+}
+
+func (m *MemTable) Scan(lower, upper Bound) *MemTableIterator {
+	it := &MemTableIterator{
+		list:  m.data,
+		upper: upper,
+	}
+	node, k, v := m.data.seekLower(lower)
+	if node != nil && upper.allowsUpper(k) {
+		it.cur = node
+		it.curKey = k
+		it.curVal = v
+	}
+	return it
+}
+
+func (it *MemTableIterator) Key() []byte   { return it.curKey }
+func (it *MemTableIterator) Value() []byte { return it.curVal }
+func (it *MemTableIterator) IsValid() bool { return it.cur != nil }
+
+func (it *MemTableIterator) Next() error {
+	if it.cur == nil {
+		return nil
+	}
+	node, k, v := it.list.nextNode(it.cur)
+	if node != nil && it.upper.allowsUpper(k) {
+		it.cur = node
+		it.curKey = k
+		it.curVal = v
+	} else {
+		it.cur = nil
+		it.curKey = nil
+		it.curVal = nil
+	}
+	return nil
+}

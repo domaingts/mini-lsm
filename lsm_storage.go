@@ -141,3 +141,22 @@ func (s *LsmStorageInner) forceFreezeMemtableLocked() error {
 
 	return nil
 }
+
+func (s *LsmStorageInner) Scan(lower, upper Bound) (*FusedIterator, error) {
+	s.stateMu.RLock()
+	snap := s.state
+	s.stateMu.RUnlock()
+
+	iters := make([]StorageIterator, 0, 1+len(snap.immMemtables))
+	iters = append(iters, snap.memtable.Scan(lower, upper))
+	for _, imm := range snap.immMemtables {
+		iters = append(iters, imm.Scan(lower, upper))
+	}
+
+	mergeIter := NewMergeIterator(iters)
+	lsmIter, err := NewLsmIterator(mergeIter)
+	if err != nil {
+		return nil, err
+	}
+	return NewFusedIterator(lsmIter), nil
+}

@@ -92,3 +92,48 @@ func (s *SkipList) Put(key, value []byte) {
 		update[i].next[i] = n
 	}
 }
+
+func (s *SkipList) seekLower(lower Bound) (*skipNode, []byte, []byte) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var cur *skipNode
+	switch lower.Kind {
+	case BoundUnbounded:
+		cur = s.head.next[0]
+	case BoundIncluded:
+		p := s.head
+		for i := s.level - 1; i >= 0; i-- {
+			for p.next[i] != nil && bytes.Compare(p.next[i].key, lower.Key) < 0 {
+				p = p.next[i]
+			}
+		}
+		cur = p.next[0]
+	case BoundExcluded:
+		p := s.head
+		for i := s.level - 1; i >= 0; i-- {
+			for p.next[i] != nil && bytes.Compare(p.next[i].key, lower.Key) <= 0 {
+				p = p.next[i]
+			}
+		}
+		cur = p.next[0]
+	}
+
+	if cur == nil {
+		return nil, nil, nil
+	}
+	return cur, bytes.Clone(cur.key), bytes.Clone(cur.value)
+}
+
+func (s *SkipList) nextNode(cur *skipNode) (*skipNode, []byte, []byte) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	nxt := cur.next[0]
+	if nxt == nil {
+		return nil, nil, nil
+	}
+	return nxt, bytes.Clone(nxt.key), bytes.Clone(nxt.value)
+}
+
+
