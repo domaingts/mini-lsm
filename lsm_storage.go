@@ -1,6 +1,7 @@
 package lsm
 
 import (
+	"bytes"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,8 @@ func DefaultLsmStorageOptions() LsmStorageOptions {
 type LsmStorageState struct {
 	memtable     *MemTable
 	immMemtables []*MemTable
+	l0Sstables   []uint64
+	sstables     map[uint64]*SsTable
 }
 
 type LsmStorageInner struct {
@@ -36,6 +39,8 @@ func NewLsmStorageInner(opts LsmStorageOptions) *LsmStorageInner {
 	initState := &LsmStorageState{
 		memtable:     NewMemTable(0),
 		immMemtables: nil,
+		l0Sstables:   nil,
+		sstables:     make(map[uint64]*SsTable),
 	}
 	return &LsmStorageInner{
 		state:   initState,
@@ -47,27 +52,64 @@ func (s *LsmStorageInner) nextSstID() uint64 {
 	return s.nextID.Add(1)
 }
 
-func (s *LsmStorageInner) Get(key []byte) ([]byte, bool) {
+func (s *LsmStorageInner) Get(key []byte) ([]byte, bool, error) {
 	s.stateMu.RLock()
 	snap := s.state
 	s.stateMu.RUnlock()
 
 	if val, ok := snap.memtable.Get(key); ok {
 		if len(val) == 0 {
-			return nil, false
+			return nil, false, nil
 		}
-		return val, true
+		return val, true, nil
 	}
 
 	for _, imm := range snap.immMemtables {
 		if val, ok := imm.Get(key); ok {
 			if len(val) == 0 {
-				return nil, false
+				return nil, false, nil
 			}
-			return val, true
+			return val, true, nil
 		}
 	}
-	return nil, false
+
+	for _, sstID := range snap.l0Sstables {
+		sst := snap.sstables[sstID]
+		it, err := NewSsTableIteratorAndSeekToKey(sst, key)
+		if err != nil {
+			return nil, false, err
+		}
+		if it.IsValid() && bytes.Equal(it.Key(), key) {
+			val := it.Value()
+			if len(val) == 0 {
+				return nil, false, nil
+			}
+			return bytes.Clone(val), true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func newSsTableIterWithLower(sst *SsTable, lower Bound) (*SsTableIterator, error) {
+	switch lower.Kind {
+	case BoundUnbounded:
+		return NewSsTableIteratorAndSeekToFirst(sst)
+	case BoundIncluded:
+		return NewSsTableIteratorAndSeekToKey(sst, lower.Key)
+	case BoundExcluded:
+		it, err := NewSsTableIteratorAndSeekToKey(sst, lower.Key)
+		if err != nil {
+			return nil, err
+		}
+		if it.IsValid() && bytes.Equal(it.Key(), lower.Key) {
+			if err := it.Next(); err != nil {
+				return nil, err
+			}
+		}
+		return it, nil
+	default:
+		return NewSsTableIteratorAndSeekToFirst(sst)
+	}
 }
 
 func (s *LsmStorageInner) Put(key, value []byte) error {
@@ -147,14 +189,29 @@ func (s *LsmStorageInner) Scan(lower, upper Bound) (*FusedIterator, error) {
 	snap := s.state
 	s.stateMu.RUnlock()
 
-	iters := make([]StorageIterator, 0, 1+len(snap.immMemtables))
-	iters = append(iters, snap.memtable.Scan(lower, upper))
+	memIters := make([]StorageIterator, 0, 1+len(snap.immMemtables))
+	memIters = append(memIters, snap.memtable.Scan(lower, upper))
 	for _, imm := range snap.immMemtables {
-		iters = append(iters, imm.Scan(lower, upper))
+		memIters = append(memIters, imm.Scan(lower, upper))
 	}
+	memMerge := NewMergeIterator(memIters)
 
-	mergeIter := NewMergeIterator(iters)
-	lsmIter, err := NewLsmIterator(mergeIter)
+	l0Iters := make([]StorageIterator, 0, len(snap.l0Sstables))
+	for _, sstID := range snap.l0Sstables {
+		sst := snap.sstables[sstID]
+		it, err := newSsTableIterWithLower(sst, lower)
+		if err != nil {
+			return nil, err
+		}
+		l0Iters = append(l0Iters, it)
+	}
+	l0Merge := NewMergeIterator(l0Iters)
+
+	twoMerge, err := NewTwoMergeIterator(memMerge, l0Merge)
+	if err != nil {
+		return nil, err
+	}
+	lsmIter, err := NewLsmIterator(twoMerge, upper)
 	if err != nil {
 		return nil, err
 	}

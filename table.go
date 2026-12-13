@@ -398,6 +398,8 @@ type SsTableIterator struct {
 	blkIdx  int
 }
 
+var _ StorageIterator = (*SsTableIterator)(nil)
+
 func NewSsTableIteratorAndSeekToFirst(table *SsTable) (*SsTableIterator, error) {
 	blk, err := table.ReadBlockCached(0)
 	if err != nil {

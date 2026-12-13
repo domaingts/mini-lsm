@@ -9,7 +9,7 @@ import (
 func TestMemTableBasicAndTombstone(t *testing.T) {
 	db := NewLsmStorageInner(DefaultLsmStorageOptions())
 
-	if _, ok := db.Get([]byte("k1")); ok {
+	if _, ok, err := db.Get([]byte("k1")); ok || err != nil {
 		t.Fatal("expected k1 not found")
 	}
 
@@ -19,15 +19,15 @@ func TestMemTableBasicAndTombstone(t *testing.T) {
 	if err := db.Put([]byte("k1"), []byte("v2")); err != nil {
 		t.Fatal(err)
 	}
-	val, ok := db.Get([]byte("k1"))
-	if !ok || string(val) != "v2" {
+	val, ok, err := db.Get([]byte("k1"))
+	if err != nil || !ok || string(val) != "v2" {
 		t.Fatalf("got (%q, %v), want (\"v2\", true)", val, ok)
 	}
 
 	if err := db.Delete([]byte("k1")); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := db.Get([]byte("k1")); ok {
+	if _, ok, err := db.Get([]byte("k1")); ok || err != nil {
 		t.Fatal("expected deleted k1 not found")
 	}
 }
@@ -47,10 +47,10 @@ func TestFreezeOrderAndNoResurrection(t *testing.T) {
 	// Memtable #2 (current): a -> delete
 	_ = db.Delete([]byte("a"))
 
-	if val, ok := db.Get([]byte("a")); ok {
+	if val, ok, err := db.Get([]byte("a")); ok || err != nil {
 		t.Fatalf("tombstone resurrected old value: %q", val)
 	}
-	if val, ok := db.Get([]byte("b")); !ok || string(val) != "10" {
+	if val, ok, err := db.Get([]byte("b")); !ok || string(val) != "10" || err != nil {
 		t.Fatalf("got b=(%q, %v), want (\"10\", true)", val, ok)
 	}
 
@@ -80,8 +80,8 @@ func TestAutoFreezeAndConcurrency(t *testing.T) {
 				if err := db.Put(k, v); err != nil {
 					t.Errorf("put failed: %v", err)
 				}
-				got, ok := db.Get(k)
-				if !ok || string(got) != string(v) {
+				got, ok, err := db.Get(k)
+				if err != nil || !ok || string(got) != string(v) {
 					t.Errorf("get %s = (%q, %v), want %q", k, got, ok, v)
 				}
 			}

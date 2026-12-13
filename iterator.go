@@ -145,20 +145,36 @@ func (m *MergeIterator) Next() error {
 }
 
 type LsmIterator struct {
-	inner StorageIterator
+	inner    StorageIterator
+	endBound Bound
+	isValid  bool
 }
 
-func NewLsmIterator(inner StorageIterator) (*LsmIterator, error) {
-	it := &LsmIterator{inner: inner}
+var _ StorageIterator = (*LsmIterator)(nil)
+
+func NewLsmIterator(inner StorageIterator, endBound Bound) (*LsmIterator, error) {
+	isValid := inner.IsValid() && endBound.allowsUpper(inner.Key())
+	it := &LsmIterator{inner: inner, endBound: endBound, isValid: isValid}
 	if err := it.moveToNonDelete(); err != nil {
 		return nil, err
 	}
 	return it, nil
 }
 
+func (it *LsmIterator) nextInner() error {
+	if err := it.inner.Next(); err != nil {
+		it.isValid = false
+		return err
+	}
+	if !it.inner.IsValid() || !it.endBound.allowsUpper(it.inner.Key()) {
+		it.isValid = false
+	}
+	return nil
+}
+
 func (it *LsmIterator) moveToNonDelete() error {
 	for it.inner.IsValid() && len(it.inner.Value()) == 0 {
-		if err := it.inner.Next(); err != nil {
+		if err := it.nextInner(); err != nil {
 			return err
 		}
 	}
@@ -167,10 +183,13 @@ func (it *LsmIterator) moveToNonDelete() error {
 
 func (it *LsmIterator) Key() []byte   { return it.inner.Key() }
 func (it *LsmIterator) Value() []byte { return it.inner.Value() }
-func (it *LsmIterator) IsValid() bool { return it.inner.IsValid() }
+func (it *LsmIterator) IsValid() bool { return it.isValid }
 
 func (it *LsmIterator) Next() error {
-	if err := it.inner.Next(); err != nil {
+	if !it.isValid {
+		return nil
+	}
+	if err := it.nextInner(); err != nil {
 		return err
 	}
 	return it.moveToNonDelete()
@@ -216,5 +235,77 @@ func (f *FusedIterator) Next() error {
 		f.hasErrored = true
 		return err
 	}
+	return nil
+}
+
+type TwoMergeIterator struct {
+	a       StorageIterator
+	b       StorageIterator
+	chooseA bool
+}
+
+func NewTwoMergeIterator(a, b StorageIterator) (*TwoMergeIterator, error) {
+	it := &TwoMergeIterator{a: a, b: b}
+	if err := it.skipB(); err != nil {
+		return nil, err
+	}
+	it.chooseA = chooseSourceA(it.a, it.b)
+	return it, nil
+}
+
+func chooseSourceA(a, b StorageIterator) bool {
+	if !a.IsValid() {
+		return false
+	}
+	if !b.IsValid() {
+		return true
+	}
+	return bytes.Compare(a.Key(), b.Key()) <= 0
+}
+
+func (it *TwoMergeIterator) skipB() error {
+	if it.a.IsValid() && it.b.IsValid() && bytes.Equal(it.a.Key(), it.b.Key()) {
+		if err := it.b.Next(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (it *TwoMergeIterator) IsValid() bool {
+	if it.chooseA {
+		return it.a.IsValid()
+	}
+	return it.b.IsValid()
+}
+
+func (it *TwoMergeIterator) Key() []byte {
+	if it.chooseA {
+		return it.a.Key()
+	}
+	return it.b.Key()
+}
+
+func (it *TwoMergeIterator) Value() []byte {
+	if it.chooseA {
+		return it.a.Value()
+	}
+	return it.b.Value()
+}
+
+func (it *TwoMergeIterator) Next() error {
+	if it.chooseA {
+		if err := it.a.Next(); err != nil {
+			return err
+		}
+	} else {
+		if err := it.b.Next(); err != nil {
+			return err
+		}
+	}
+	if err := it.skipB(); err != nil {
+		return err
+	}
+	it.chooseA = chooseSourceA(it.a, it.b)
 	return nil
 }
